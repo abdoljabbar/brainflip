@@ -15,6 +15,8 @@
     privacyUrl: PRIVACY_URL,
     // Set to true automatically by `node tools/bundle.mjs --prod` for Google Play builds.
     isProd: Boolean(window.BF_PROD),
+    // Set to true automatically by `node tools/bundle-playgama.mjs` for Playgama / YouTube Playables builds.
+    isPlaygama: Boolean(window.BF_PLAYGAMA),
   };
 
   /** Safe bridge to native Android MainActivity methods (falls back cleanly on web/desktop). */
@@ -23,6 +25,7 @@
       return Boolean(window.BF_ANDROID && typeof window.BF_ANDROID.openStoreReview === 'function');
     },
     openStoreReview() {
+      if (BF.config.isPlaygama) return false;
       try {
         if (window.BF_ANDROID && window.BF_ANDROID.openStoreReview) {
           window.BF_ANDROID.openStoreReview();
@@ -33,6 +36,7 @@
       return false;
     },
     requestInAppReview() {
+      if (BF.config.isPlaygama) return false;
       try {
         if (window.BF_ANDROID && window.BF_ANDROID.requestInAppReview) {
           window.BF_ANDROID.requestInAppReview();
@@ -42,6 +46,7 @@
       return false;
     },
     openExternal(url) {
+      if (BF.config.isPlaygama) return false;
       try {
         if (window.BF_ANDROID && window.BF_ANDROID.openExternal) {
           window.BF_ANDROID.openExternal(url);

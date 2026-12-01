@@ -19,15 +19,16 @@
     if (!ov) return;
     let armedReset = false;
     const render = () => {
-      const cfg = BF.config || { version: '1.0.0', privacyUrl: '' };
+      const cfg = BF.config || { version: '1.0.0', privacyUrl: '', isPlaygama: false };
+      const isPg = Boolean(cfg.isPlaygama);
       ov.innerHTML = `
         <div class="card" role="dialog" aria-label="Settings">
           <span class="card-kicker">SETTINGS</span>
           <h2 style="font-size:32px;margin:8px 0 4px">Brainflip</h2>
           <div class="settings-list">
             <button class="btn btn-yellow" id="set-sound">Sound Effects: ${A.muted ? 'OFF' : 'ON'}</button>
-            <button class="btn btn-pink btn-rate" id="set-rate">${ART.icons.star}<span>Rate &amp; Ask for Chapter 2</span></button>
-            <button class="btn" id="set-privacy">Privacy Policy</button>
+            ${isPg ? '' : `<button class="btn btn-pink btn-rate" id="set-rate">${ART.icons.star}<span>Rate &amp; Ask for Chapter 2</span></button>`}
+            ${isPg ? '' : '<button class="btn" id="set-privacy">Privacy Policy</button>'}
             <button class="btn btn-danger" id="set-reset">${armedReset ? 'Tap again to confirm reset!' : 'Reset Progress'}</button>
           </div>
           <button class="btn btn-mint" id="set-close" style="width:100%;font-size:20px">Done</button>
@@ -39,14 +40,20 @@
         A.unlock(); A.setMuted(!A.muted); A.play('tap');
         render();
       };
-      U.$('#set-rate').onclick = () => {
-        A.play('pop');
-        if (BF.native) BF.native.openStoreReview();
-      };
-      U.$('#set-privacy').onclick = () => {
-        A.play('tap');
-        if (BF.native && cfg.privacyUrl) BF.native.openExternal(cfg.privacyUrl);
-      };
+      const rateBtn = U.$('#set-rate');
+      if (rateBtn) {
+        rateBtn.onclick = () => {
+          A.play('pop');
+          if (BF.native) BF.native.openStoreReview();
+        };
+      }
+      const privBtn = U.$('#set-privacy');
+      if (privBtn) {
+        privBtn.onclick = () => {
+          A.play('tap');
+          if (BF.native && cfg.privacyUrl) BF.native.openExternal(cfg.privacyUrl);
+        };
+      }
       U.$('#set-reset').onclick = () => {
         if (!armedReset) {
           A.play('bonk');
@@ -195,10 +202,15 @@
     });
   }
 
-  function boot() {
+  async function boot() {
     const prod = Boolean(BF.config && BF.config.isProd);
+    if (BF.playgama && BF.playgama.isEnabled()) {
+      await BF.playgama.boot();
+      if (A.syncFromStore) A.syncFromStore();
+    }
     if (!prod && U.params.get('reset') === '1') U.store.clear('bf.');
     G.init();
+    G.refreshHints();
     buildTitle();
     devMode();
     if (!prod) {
@@ -206,6 +218,9 @@
       if (U.params.get('skip') === '1' || lv) G.startLevel(BF.levels[lv] || BF.levels[1]);
     }
     window.BF_READY = true;
+    if (BF.playgama && BF.playgama.isEnabled()) {
+      requestAnimationFrame(() => BF.playgama.gameReady());
+    }
   }
 
   const fontsReady = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();

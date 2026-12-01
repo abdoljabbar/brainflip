@@ -187,7 +187,7 @@
   G.startLevel = (def) => {
     level = def;
     U.store.set('bf.level', def.id);
-    if (!inLevelHistory) {
+    if (!inLevelHistory && !(BF.config && BF.config.isPlaygama)) {
       try { history.pushState({ bf: 'level', id: def.id }, ''); inLevelHistory = true; } catch (e) { /* ignore */ }
     }
     el.title.classList.add('hidden');
@@ -195,6 +195,7 @@
     el.levelNum.textContent = def.id;
     renderSlots();
     G.restart(true);
+    if (BF.playgama) BF.playgama.levelStarted(def.id);
   };
 
   G.restart = (slam) => {
@@ -315,6 +316,7 @@
       U.store.set('bf.reviewAsked6', true);
       if (BF.native) BF.native.requestInAppReview();
     }
+    if (BF.playgama) BF.playgama.levelCompleted(level.id);
     renderSlots(isNew ? endingId : null);
     el.hintBtn.classList.remove('pulse');
     A.play('win');
@@ -331,6 +333,7 @@
     const e = level.endings.find((x) => x.id === endingId);
     const all = found.length === level.endings.length;
     const isFinalLevel = !BF.levels[level.id + 1];
+    const isPg = Boolean(BF.config && BF.config.isPlaygama);
     const kicker = all ? `ALL ${level.endings.length} ENDINGS FOUND!` : `LEVEL ${level.id} · ENDING ${found.length}/${level.endings.length}`;
     const slots = level.endings.map((x) => found.includes(x.id)
       ? `<div class="bigslot found" title="${x.name}">${ART.stickers[x.icon]('c' + x.id)}</div>`
@@ -348,21 +351,24 @@
           <button class="btn btn-yellow" id="c-more">${all ? 'Replay' : 'Find more'}</button>
           <button class="btn btn-pink" id="c-next">${isFinalLevel ? 'Finale ▸' : 'Next ▸'}</button>
         </div>
-        <button class="btn btn-share" id="c-share">Share this ending</button>
+        ${isPg ? '' : '<button class="btn btn-share" id="c-share">Share this ending</button>'}
       </div>`;
     el.overlay.classList.remove('hidden');
     U.$('#c-more').onclick = () => { A.play('tap'); G.restart(true); };
     U.$('#c-next').onclick = () => {
       A.play('tap');
+      if (BF.playgama) BF.playgama.maybeShowInterstitial(level.id);
       const next = BF.levels[level.id + 1];
       if (next) G.startLevel(next); else showChapter1Finale();
     };
-    U.$('#c-share').onclick = () => { A.play('tap'); share(e, found.length); };
+    const shBtn = U.$('#c-share');
+    if (shBtn) shBtn.onclick = () => { A.play('tap'); share(e, found.length); };
   }
 
   function showChapter1Finale() {
     const p = G.getProgress();
     const missing = Math.max(0, p.maxTotal - p.foundTotal);
+    const isPg = Boolean(BF.config && BF.config.isPlaygama);
     const crownNoodle = `
       <svg viewBox="-100 -122 200 218" xmlns="http://www.w3.org/2000/svg" aria-label="Noodle wearing the golden crown">
         <ellipse cx="0" cy="84" rx="54" ry="9" fill="#1B1B2F" opacity=".14"/>
@@ -384,6 +390,14 @@
           <span>${p.foundTotal}/${p.maxTotal} Endings</span>
           <span class="fs-rank">${p.rank}</span>
         </div>
+        ${isPg ? `
+        <div class="finale-cta-box">
+          <p>Our tiny indie team is already sketching <b>Chapter 2</b>! Can you uncover all <b>${p.maxTotal} secret endings</b> while you wait?</p>
+        </div>
+        <div class="row">
+          <button class="btn btn-pink" id="f-hunt">${missing > 0 ? `Hunt ${missing} More` : 'Replay Ch. 1'}</button>
+          <button class="btn btn-yellow" id="f-title">Back to Home</button>
+        </div>` : `
         <div class="finale-cta-box">
           <p>Our tiny indie team is already sketching <b>Chapter 2</b>! Want more tricky levels faster? Rate us &amp; comment <b>“Chapter 2!”</b> on Google Play.</p>
           <button class="btn btn-pink btn-rate" id="f-rate">${ART.icons.star}<span>Rate &amp; Ask for Chapter 2</span></button>
@@ -392,27 +406,75 @@
           <button class="btn btn-yellow" id="f-hunt">${missing > 0 ? `Hunt ${missing} More` : 'Replay Ch. 1'}</button>
           <button class="btn btn-mint" id="f-share">Share Score</button>
         </div>
-        <button class="btn" id="f-title" style="width:100%;margin-top:10px;font-size:17px;padding:8px 10px">Back to Home</button>
+        <button class="btn" id="f-title" style="width:100%;margin-top:10px;font-size:17px;padding:8px 10px">Back to Home</button>`}
       </div>`;
     el.overlay.classList.remove('hidden');
-    U.$('#f-rate').onclick = () => {
-      A.play('pop');
-      U.store.set('bf.ratedClick', true);
-      if (BF.native) BF.native.openStoreReview();
-    };
+    const rateBtn = U.$('#f-rate');
+    if (rateBtn) {
+      rateBtn.onclick = () => {
+        A.play('pop');
+        U.store.set('bf.ratedClick', true);
+        if (BF.native) BF.native.openStoreReview();
+      };
+    }
     U.$('#f-hunt').onclick = () => {
       A.play('tap');
       G.startLevel(BF.levels[missing > 0 ? p.firstIncomplete : 1]);
     };
-    U.$('#f-share').onclick = async () => {
-      A.play('tap');
-      const url = (BF.config && BF.config.storeUrl) || location.href;
-      const text = `I conquered Brainflip Chapter 1 (${p.foundTotal}/${p.maxTotal} endings · ${p.rank})! Can you beat Boss Level 15? 🧠👑`;
-      const res = BF.native ? await BF.native.share('Brainflip', text, url) : 'failed';
-      if (res === 'copied') G.say('Score copied! Paste it to a friend.');
-      else if (res === 'failed') G.say('Try sharing on your phone!');
-    };
+    const shareBtn = U.$('#f-share');
+    if (shareBtn) {
+      shareBtn.onclick = async () => {
+        A.play('tap');
+        const url = (BF.config && BF.config.storeUrl) || location.href;
+        const text = `I conquered Brainflip Chapter 1 (${p.foundTotal}/${p.maxTotal} endings · ${p.rank})! Can you beat Boss Level 15? 🧠👑`;
+        const res = BF.native ? await BF.native.share('Brainflip', text, url) : 'failed';
+        if (res === 'copied') G.say('Score copied! Paste it to a friend.');
+        else if (res === 'failed') G.say('Try sharing on your phone!');
+      };
+    }
     U.$('#f-title').onclick = () => { A.play('tap'); G.showTitle(); };
+  }
+
+  function openRewardedHintDialog() {
+    el.overlay.innerHTML = `
+      <div class="card" role="dialog" aria-label="Get more hints">
+        <span class="card-kicker">OUT OF HINTS</span>
+        <h2 style="font-size:32px;margin:10px 0 6px">Need a Hand?</h2>
+        <p class="quote" style="margin-bottom:14px">Watch a short video to get <b>+3 💡 Hint Bulbs</b>! (Secret endings also award +1 💡.)</p>
+        <div class="settings-list">
+          <button class="btn btn-pink" id="rh-watch">Watch Video (+3 💡)</button>
+          <button class="btn" id="rh-cancel">Not Now</button>
+        </div>
+      </div>`;
+    el.overlay.classList.remove('hidden');
+    const close = () => { el.overlay.classList.add('hidden'); el.overlay.innerHTML = ''; };
+    U.$('#rh-cancel').onclick = () => { A.play('tap'); close(); };
+    U.$('#rh-watch').onclick = () => {
+      A.play('tap');
+      close();
+      if (BF.playgama) {
+        BF.playgama.showRewardedForHints(
+          () => {
+            hints += 3;
+            U.store.set('bf.hints', hints);
+            el.hintCount.textContent = hints;
+            A.play('win');
+            G.say('+3 💡 Hint Bulbs added!', 2600);
+          },
+          (reason) => {
+            if (reason === 'unavailable' || reason === 'failed') {
+              // Graceful fallback if no ad fill so players never soft-lock.
+              hints += 1;
+              U.store.set('bf.hints', hints);
+              el.hintCount.textContent = hints;
+              G.say('Ad unavailable right now — here’s +1 💡 on the house!', 2800);
+            } else {
+              G.say('Watch the full video to earn +3 💡!', 2400);
+            }
+          }
+        );
+      }
+    };
   }
 
   async function share(e, count) {
@@ -434,6 +496,11 @@
     const shouldCharge = !allFound && hintStage < stages.length;
     if (shouldCharge) {
       if (hints <= 0) {
+        if (BF.config && BF.config.isPlaygama) {
+          A.play('tap');
+          openRewardedHintDialog();
+          return;
+        }
         A.play('pop');
         hints = 3;
         U.store.set('bf.hints', hints);

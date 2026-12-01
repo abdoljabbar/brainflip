@@ -8,6 +8,7 @@
     "bundle:prod": "node tools/bundle.mjs --prod",
     "web": "node tools/bundle.mjs && node tools/prepare-www.mjs",
     "web:prod": "node tools/bundle.mjs --prod && node tools/prepare-www.mjs",
+    "build:playgama": "node tools/bundle-playgama.mjs",
     "android:sync": "npm run web && npx cap sync android",
     "android:sync:prod": "npm run web:prod && npx cap sync android",
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleDebug",

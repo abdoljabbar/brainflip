@@ -5,6 +5,7 @@
   const U = BF.U;
   let ctx = null, master = null, noiseBuf = null;
   let muted = U.store.get('bf.muted', false);
+  let externalPaused = false;
   const VOL = 0.6;
 
   function unlock() {
@@ -13,10 +14,10 @@
       if (!AC) return;
       ctx = new AC();
       master = ctx.createGain();
-      master.gain.value = muted ? 0 : VOL;
+      master.gain.value = (muted || externalPaused) ? 0 : VOL;
       master.connect(ctx.destination);
     }
-    if (ctx.state === 'suspended') ctx.resume();
+    if (!externalPaused && ctx.state === 'suspended') ctx.resume();
   }
 
   // Suspend audio cleanly when the app goes to background (phone call, Home button, Level 11).
@@ -24,7 +25,7 @@
     if (!ctx) return;
     if (document.hidden) {
       if (ctx.state === 'running') ctx.suspend().catch(() => {});
-    } else if (!muted && ctx.state === 'suspended') {
+    } else if (!muted && !externalPaused && ctx.state === 'suspended') {
       ctx.resume().catch(() => {});
     }
   });
@@ -218,21 +219,30 @@
     },
   };
 
-  document.addEventListener('visibilitychange', () => {
-    if (!ctx) return;
-    if (document.hidden) ctx.suspend().catch(() => {});
-    else if (!muted) ctx.resume().catch(() => {});
-  });
-
   BF.audio = {
     unlock,
-    play(name, arg) { try { if (!document.hidden && sfx[name]) sfx[name](arg); } catch (e) { /* never let audio break gameplay */ } },
+    play(name, arg) { try { if (!document.hidden && !externalPaused && sfx[name]) sfx[name](arg); } catch (e) { /* never let audio break gameplay */ } },
     get muted() { return muted; },
     setMuted(m) {
       muted = !!m;
       U.store.set('bf.muted', muted);
-      if (master) master.gain.value = muted ? 0 : VOL;
+      if (master) master.gain.value = (muted || externalPaused) ? 0 : VOL;
       muteFns.forEach((f) => { try { f(muted); } catch (e) { /* ignore */ } });
+    },
+    syncFromStore() {
+      muted = Boolean(U.store.get('bf.muted', false));
+      if (master) master.gain.value = (muted || externalPaused) ? 0 : VOL;
+      muteFns.forEach((f) => { try { f(muted); } catch (e) { /* ignore */ } });
+    },
+    setExternalPause(p) {
+      externalPaused = !!p;
+      if (master) master.gain.value = (muted || externalPaused) ? 0 : VOL;
+      if (!ctx) return;
+      if (externalPaused) {
+        if (ctx.state === 'running') ctx.suspend().catch(() => {});
+      } else if (!document.hidden && !muted && ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
     },
     onMuteChange(f) { muteFns.add(f); return () => muteFns.delete(f); },
   };
