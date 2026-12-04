@@ -17,6 +17,10 @@
     isProd: Boolean(window.BF_PROD),
     // Set to true automatically by `node tools/bundle-playgama.mjs` for Playgama / YouTube Playables builds.
     isPlaygama: Boolean(window.BF_PLAYGAMA),
+    // Set to true automatically by `node tools/bundle-crazygames.mjs` for CrazyGames builds.
+    isCrazyGames: Boolean(window.BF_CRAZYGAMES),
+    isWebPortal: Boolean(window.BF_PLAYGAMA || window.BF_CRAZYGAMES),
+    hasRewardedAds: Boolean(window.BF_PLAYGAMA || (window.BF_CRAZYGAMES && window.BF_CG_ADS)),
   };
 
   /** Safe bridge to native Android MainActivity methods (falls back cleanly on web/desktop). */
@@ -25,7 +29,7 @@
       return Boolean(window.BF_ANDROID && typeof window.BF_ANDROID.openStoreReview === 'function');
     },
     openStoreReview() {
-      if (BF.config.isPlaygama) return false;
+      if (BF.config.isWebPortal) return false;
       try {
         if (window.BF_ANDROID && window.BF_ANDROID.openStoreReview) {
           window.BF_ANDROID.openStoreReview();
@@ -36,7 +40,7 @@
       return false;
     },
     requestInAppReview() {
-      if (BF.config.isPlaygama) return false;
+      if (BF.config.isWebPortal) return false;
       try {
         if (window.BF_ANDROID && window.BF_ANDROID.requestInAppReview) {
           window.BF_ANDROID.requestInAppReview();
@@ -46,7 +50,7 @@
       return false;
     },
     openExternal(url) {
-      if (BF.config.isPlaygama) return false;
+      if (BF.config.isWebPortal) return false;
       try {
         if (window.BF_ANDROID && window.BF_ANDROID.openExternal) {
           window.BF_ANDROID.openExternal(url);

@@ -487,6 +487,10 @@ window.BF = window.BF || {};
     isProd: Boolean(window.BF_PROD),
     // Set to true automatically by `node tools/bundle-playgama.mjs` for Playgama / YouTube Playables builds.
     isPlaygama: Boolean(window.BF_PLAYGAMA),
+    // Set to true automatically by `node tools/bundle-crazygames.mjs` for CrazyGames builds.
+    isCrazyGames: Boolean(window.BF_CRAZYGAMES),
+    isWebPortal: Boolean(window.BF_PLAYGAMA || window.BF_CRAZYGAMES),
+    hasRewardedAds: Boolean(window.BF_PLAYGAMA || (window.BF_CRAZYGAMES && window.BF_CG_ADS)),
   };
 
   /** Safe bridge to native Android MainActivity methods (falls back cleanly on web/desktop). */
@@ -495,7 +499,7 @@ window.BF = window.BF || {};
       return Boolean(window.BF_ANDROID && typeof window.BF_ANDROID.openStoreReview === 'function');
     },
     openStoreReview() {
-      if (BF.config.isPlaygama) return false;
+      if (BF.config.isWebPortal) return false;
       try {
         if (window.BF_ANDROID && window.BF_ANDROID.openStoreReview) {
           window.BF_ANDROID.openStoreReview();
@@ -506,7 +510,7 @@ window.BF = window.BF || {};
       return false;
     },
     requestInAppReview() {
-      if (BF.config.isPlaygama) return false;
+      if (BF.config.isWebPortal) return false;
       try {
         if (window.BF_ANDROID && window.BF_ANDROID.requestInAppReview) {
           window.BF_ANDROID.requestInAppReview();
@@ -516,7 +520,7 @@ window.BF = window.BF || {};
       return false;
     },
     openExternal(url) {
-      if (BF.config.isPlaygama) return false;
+      if (BF.config.isWebPortal) return false;
       try {
         if (window.BF_ANDROID && window.BF_ANDROID.openExternal) {
           window.BF_ANDROID.openExternal(url);
@@ -757,6 +761,182 @@ window.BF = window.BF || {};
         return true;
       } catch (e) {
         rewardPending = null;
+        if (onEnd) onEnd('failed');
+        return false;
+      }
+    },
+  };
+})(window.BF);
+
+</script>
+<script>
+/* Brainflip — CrazyGames SDK v3 integration (active only when window.BF_CRAZYGAMES === true). */
+(function (BF) {
+  'use strict';
+
+  const U = BF.U;
+  const PREFIX = 'cg_';
+
+  let ready = false;
+  let playing = false;
+  let adActive = false;
+  let completedSinceAd = 0;
+  let lastAdAt = 0;
+  const MIN_AD_GAP_MS = 75000;
+
+  const isEnabled = () => Boolean(window.BF_CRAZYGAMES);
+  const adsEnabled = () => Boolean(window.BF_CG_ADS);
+  const getSDK = () => (window.CrazyGames && window.CrazyGames.SDK ? window.CrazyGames.SDK : null);
+
+  function setAdPause(paused) {
+    adActive = Boolean(paused);
+    if (BF.audio && BF.audio.setExternalPause) BF.audio.setExternalPause(adActive);
+    if (BF.game && BF.game.setBoilPaused) BF.game.setBoilPaused(adActive);
+  }
+
+  function installCrazyDataStore(sdk) {
+    if (!sdk || !sdk.data) return;
+    const d = sdk.data;
+    const mem = {};
+    U.store = {
+      get(k, fallback) {
+        if (Object.prototype.hasOwnProperty.call(mem, k)) return mem[k];
+        try {
+          const raw = d.getItem(PREFIX + k);
+          if (raw == null) return fallback;
+          const parsed = JSON.parse(raw);
+          mem[k] = parsed;
+          return parsed;
+        } catch (e) { return fallback; }
+      },
+      set(k, v) {
+        mem[k] = v;
+        try { d.setItem(PREFIX + k, JSON.stringify(v)); } catch (e) { /* ignore */ }
+      },
+      clear(prefix) {
+        Object.keys(mem).filter((k) => k.startsWith(prefix)).forEach((k) => {
+          delete mem[k];
+          try { d.removeItem(PREFIX + k); } catch (e) { /* ignore */ }
+        });
+        // Also clear common known keys even if not yet cached in mem
+        ['bf.level', 'bf.unlocked', 'bf.hints', 'bf.muted', 'bf.reviewAsked6', 'bf.ratedClick'].forEach((k) => {
+          if (k.startsWith(prefix)) { try { d.removeItem(PREFIX + k); } catch (e) { /* ignore */ } }
+        });
+        for (let i = 1; i <= 15; i++) {
+          const k = `bf.l${i}.found`;
+          if (k.startsWith(prefix)) { try { d.removeItem(PREFIX + k); } catch (e) { /* ignore */ } }
+        }
+      },
+    };
+  }
+
+  async function boot() {
+    if (!isEnabled()) return;
+    const sdk = getSDK();
+    if (!sdk || typeof sdk.init !== 'function') return;
+
+    try {
+      await Promise.race([sdk.init(), U.wait(4500)]);
+      ready = true;
+      try { if (sdk.game && sdk.game.loadingStart) sdk.game.loadingStart(); } catch (e) { /* ignore */ }
+      installCrazyDataStore(sdk);
+
+      // Sync initial CrazyGames muteAudio setting & subscribe to live changes.
+      if (sdk.game) {
+        try {
+          if (sdk.game.settings && sdk.game.settings.muteAudio && BF.audio) {
+            BF.audio.setMuted(true);
+          }
+          if (typeof sdk.game.addSettingsChangeListener === 'function') {
+            sdk.game.addSettingsChangeListener((settings) => {
+              if (settings && typeof settings.muteAudio === 'boolean' && BF.audio) {
+                BF.audio.setMuted(settings.muteAudio);
+              }
+            });
+          }
+        } catch (e) { /* ignore */ }
+      }
+    } catch (e) {
+      // Never block boot if SDK fails locally.
+    }
+  }
+
+  function gameplayStart() {
+    if (!isEnabled() || !ready || playing || adActive) return;
+    const sdk = getSDK();
+    playing = true;
+    try { if (sdk && sdk.game && sdk.game.gameplayStart) sdk.game.gameplayStart(); } catch (e) { /* ignore */ }
+  }
+
+  function gameplayStop() {
+    if (!isEnabled() || !ready || !playing) return;
+    const sdk = getSDK();
+    playing = false;
+    try { if (sdk && sdk.game && sdk.game.gameplayStop) sdk.game.gameplayStop(); } catch (e) { /* ignore */ }
+  }
+
+  BF.crazygames = {
+    isEnabled,
+    boot,
+    ready() {
+      if (!isEnabled() || !ready) return;
+      const sdk = getSDK();
+      try { if (sdk && sdk.game && sdk.game.loadingStop) sdk.game.loadingStop(); } catch (e) { /* ignore */ }
+    },
+    gameplayStart,
+    gameplayStop,
+    happytime() {
+      if (!isEnabled() || !ready) return;
+      const sdk = getSDK();
+      try { if (sdk && sdk.game && sdk.game.happytime) sdk.game.happytime(); } catch (e) { /* ignore */ }
+    },
+    levelCompleted() {
+      completedSinceAd++;
+    },
+    maybeShowMidgame(levelId) {
+      if (!isEnabled() || !adsEnabled() || !ready || adActive) return;
+      const now = Date.now();
+      if (levelId < 4 || completedSinceAd < 2 || (now - lastAdAt) < MIN_AD_GAP_MS) return;
+      const sdk = getSDK();
+      if (!sdk || !sdk.ad || typeof sdk.ad.requestAd !== 'function') return;
+      completedSinceAd = 0;
+      lastAdAt = now;
+      try {
+        sdk.ad.requestAd('midgame', {
+          adStarted() { gameplayStop(); setAdPause(true); },
+          adFinished() { setAdPause(false); },
+          adError() { setAdPause(false); },
+        });
+      } catch (e) { setAdPause(false); }
+    },
+    showRewardedForHints(onReward, onEnd) {
+      if (!isEnabled() || !ready) {
+        if (onEnd) onEnd('unavailable');
+        return false;
+      }
+      const sdk = getSDK();
+      if (!sdk || !sdk.ad || typeof sdk.ad.requestAd !== 'function') {
+        if (onEnd) onEnd('unavailable');
+        return false;
+      }
+      try {
+        sdk.ad.requestAd('rewarded', {
+          adStarted() { gameplayStop(); setAdPause(true); },
+          adFinished() {
+            setAdPause(false);
+            lastAdAt = Date.now();
+            if (onReward) onReward();
+            gameplayStart();
+          },
+          adError() {
+            setAdPause(false);
+            if (onEnd) onEnd('failed');
+            gameplayStart();
+          },
+        });
+        return true;
+      } catch (e) {
+        setAdPause(false);
         if (onEnd) onEnd('failed');
         return false;
       }
@@ -1726,6 +1906,7 @@ window.BF = window.BF || {};
   /* ---------- screens ---------- */
   G.showTitle = (fromPop) => {
     if (ctx) { ctx.kill(); ctx = null; }
+    if (BF.crazygames) BF.crazygames.gameplayStop();
     boilPaused = false;
     clearTransient();
     resetPrompt();
@@ -1743,7 +1924,7 @@ window.BF = window.BF || {};
   G.startLevel = (def) => {
     level = def;
     U.store.set('bf.level', def.id);
-    if (!inLevelHistory && !(BF.config && BF.config.isPlaygama)) {
+    if (!inLevelHistory && !(BF.config && BF.config.isWebPortal)) {
       try { history.pushState({ bf: 'level', id: def.id }, ''); inLevelHistory = true; } catch (e) { /* ignore */ }
     }
     el.title.classList.add('hidden');
@@ -1752,6 +1933,7 @@ window.BF = window.BF || {};
     renderSlots();
     G.restart(true);
     if (BF.playgama) BF.playgama.levelStarted(def.id);
+    if (BF.crazygames) BF.crazygames.gameplayStart();
   };
 
   G.restart = (slam) => {
@@ -1769,6 +1951,7 @@ window.BF = window.BF || {};
     ctx = makeCtx();
     level.build(ctx);
     layoutScene();
+    if (BF.crazygames) BF.crazygames.gameplayStart();
   };
 
   /* ---------- the context object a level talks to ---------- */
@@ -1873,6 +2056,7 @@ window.BF = window.BF || {};
       if (BF.native) BF.native.requestInAppReview();
     }
     if (BF.playgama) BF.playgama.levelCompleted(level.id);
+    if (BF.crazygames) { BF.crazygames.levelCompleted(level.id); BF.crazygames.gameplayStop(); BF.crazygames.happytime(); }
     renderSlots(isNew ? endingId : null);
     el.hintBtn.classList.remove('pulse');
     A.play('win');
@@ -1889,7 +2073,7 @@ window.BF = window.BF || {};
     const e = level.endings.find((x) => x.id === endingId);
     const all = found.length === level.endings.length;
     const isFinalLevel = !BF.levels[level.id + 1];
-    const isPg = Boolean(BF.config && BF.config.isPlaygama);
+    const isPortal = Boolean(BF.config && BF.config.isWebPortal);
     const kicker = all ? `ALL ${level.endings.length} ENDINGS FOUND!` : `LEVEL ${level.id} · ENDING ${found.length}/${level.endings.length}`;
     const slots = level.endings.map((x) => found.includes(x.id)
       ? `<div class="bigslot found" title="${x.name}">${ART.stickers[x.icon]('c' + x.id)}</div>`
@@ -1907,13 +2091,14 @@ window.BF = window.BF || {};
           <button class="btn btn-yellow" id="c-more">${all ? 'Replay' : 'Find more'}</button>
           <button class="btn btn-pink" id="c-next">${isFinalLevel ? 'Finale ▸' : 'Next ▸'}</button>
         </div>
-        ${isPg ? '' : '<button class="btn btn-share" id="c-share">Share this ending</button>'}
+        ${isPortal ? '' : '<button class="btn btn-share" id="c-share">Share this ending</button>'}
       </div>`;
     el.overlay.classList.remove('hidden');
     U.$('#c-more').onclick = () => { A.play('tap'); G.restart(true); };
     U.$('#c-next').onclick = () => {
       A.play('tap');
       if (BF.playgama) BF.playgama.maybeShowInterstitial(level.id);
+      if (BF.crazygames) BF.crazygames.maybeShowMidgame(level.id);
       const next = BF.levels[level.id + 1];
       if (next) G.startLevel(next); else showChapter1Finale();
     };
@@ -1924,7 +2109,7 @@ window.BF = window.BF || {};
   function showChapter1Finale() {
     const p = G.getProgress();
     const missing = Math.max(0, p.maxTotal - p.foundTotal);
-    const isPg = Boolean(BF.config && BF.config.isPlaygama);
+    const isPortal = Boolean(BF.config && BF.config.isWebPortal);
     const crownNoodle = `
       <svg viewBox="-100 -122 200 218" xmlns="http://www.w3.org/2000/svg" aria-label="Noodle wearing the golden crown">
         <ellipse cx="0" cy="84" rx="54" ry="9" fill="#1B1B2F" opacity=".14"/>
@@ -1946,7 +2131,7 @@ window.BF = window.BF || {};
           <span>${p.foundTotal}/${p.maxTotal} Endings</span>
           <span class="fs-rank">${p.rank}</span>
         </div>
-        ${isPg ? `
+        ${isPortal ? `
         <div class="finale-cta-box">
           <p>Our tiny indie team is already sketching <b>Chapter 2</b>! Can you uncover all <b>${p.maxTotal} secret endings</b> while you wait?</p>
         </div>
@@ -2008,28 +2193,25 @@ window.BF = window.BF || {};
     U.$('#rh-watch').onclick = () => {
       A.play('tap');
       close();
-      if (BF.playgama) {
-        BF.playgama.showRewardedForHints(
-          () => {
-            hints += 3;
-            U.store.set('bf.hints', hints);
-            el.hintCount.textContent = hints;
-            A.play('win');
-            G.say('+3 💡 Hint Bulbs added!', 2600);
-          },
-          (reason) => {
-            if (reason === 'unavailable' || reason === 'failed') {
-              // Graceful fallback if no ad fill so players never soft-lock.
-              hints += 1;
-              U.store.set('bf.hints', hints);
-              el.hintCount.textContent = hints;
-              G.say('Ad unavailable right now — here’s +1 💡 on the house!', 2800);
-            } else {
-              G.say('Watch the full video to earn +3 💡!', 2400);
-            }
-          }
-        );
-      }
+      const onReward = () => {
+        hints += 3;
+        U.store.set('bf.hints', hints);
+        el.hintCount.textContent = hints;
+        A.play('win');
+        G.say('+3 💡 Hint Bulbs added!', 2600);
+      };
+      const onEnd = (reason) => {
+        if (reason === 'unavailable' || reason === 'failed') {
+          hints += 1;
+          U.store.set('bf.hints', hints);
+          el.hintCount.textContent = hints;
+          G.say('Ad unavailable right now — here’s +1 💡 on the house!', 2800);
+        } else {
+          G.say('Watch the full video to earn +3 💡!', 2400);
+        }
+      };
+      if (BF.playgama && BF.playgama.isEnabled()) BF.playgama.showRewardedForHints(onReward, onEnd);
+      else if (BF.crazygames && BF.crazygames.isEnabled()) BF.crazygames.showRewardedForHints(onReward, onEnd);
     };
   }
 
@@ -2052,7 +2234,7 @@ window.BF = window.BF || {};
     const shouldCharge = !allFound && hintStage < stages.length;
     if (shouldCharge) {
       if (hints <= 0) {
-        if (BF.config && BF.config.isPlaygama) {
+        if (BF.config && BF.config.hasRewardedAds) {
           A.play('tap');
           openRewardedHintDialog();
           return;
@@ -13462,8 +13644,8 @@ window.BF = window.BF || {};
     if (!ov) return;
     let armedReset = false;
     const render = () => {
-      const cfg = BF.config || { version: '1.0.0', privacyUrl: '', isPlaygama: false };
-      const isPg = Boolean(cfg.isPlaygama);
+      const cfg = BF.config || { version: '1.0.0', privacyUrl: '', isWebPortal: false };
+      const isPg = Boolean(cfg.isWebPortal);
       ov.innerHTML = `
         <div class="card" role="dialog" aria-label="Settings">
           <span class="card-kicker">SETTINGS</span>
@@ -13650,6 +13832,9 @@ window.BF = window.BF || {};
     if (BF.playgama && BF.playgama.isEnabled()) {
       await BF.playgama.boot();
       if (A.syncFromStore) A.syncFromStore();
+    } else if (BF.crazygames && BF.crazygames.isEnabled()) {
+      await BF.crazygames.boot();
+      if (A.syncFromStore) A.syncFromStore();
     }
     if (!prod && U.params.get('reset') === '1') U.store.clear('bf.');
     G.init();
@@ -13663,6 +13848,8 @@ window.BF = window.BF || {};
     window.BF_READY = true;
     if (BF.playgama && BF.playgama.isEnabled()) {
       requestAnimationFrame(() => BF.playgama.gameReady());
+    } else if (BF.crazygames && BF.crazygames.isEnabled()) {
+      requestAnimationFrame(() => BF.crazygames.ready());
     }
   }
 

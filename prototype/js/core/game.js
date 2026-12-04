@@ -170,6 +170,7 @@
   /* ---------- screens ---------- */
   G.showTitle = (fromPop) => {
     if (ctx) { ctx.kill(); ctx = null; }
+    if (BF.crazygames) BF.crazygames.gameplayStop();
     boilPaused = false;
     clearTransient();
     resetPrompt();
@@ -187,7 +188,7 @@
   G.startLevel = (def) => {
     level = def;
     U.store.set('bf.level', def.id);
-    if (!inLevelHistory && !(BF.config && BF.config.isPlaygama)) {
+    if (!inLevelHistory && !(BF.config && BF.config.isWebPortal)) {
       try { history.pushState({ bf: 'level', id: def.id }, ''); inLevelHistory = true; } catch (e) { /* ignore */ }
     }
     el.title.classList.add('hidden');
@@ -196,6 +197,7 @@
     renderSlots();
     G.restart(true);
     if (BF.playgama) BF.playgama.levelStarted(def.id);
+    if (BF.crazygames) BF.crazygames.gameplayStart();
   };
 
   G.restart = (slam) => {
@@ -213,6 +215,7 @@
     ctx = makeCtx();
     level.build(ctx);
     layoutScene();
+    if (BF.crazygames) BF.crazygames.gameplayStart();
   };
 
   /* ---------- the context object a level talks to ---------- */
@@ -317,6 +320,7 @@
       if (BF.native) BF.native.requestInAppReview();
     }
     if (BF.playgama) BF.playgama.levelCompleted(level.id);
+    if (BF.crazygames) { BF.crazygames.levelCompleted(level.id); BF.crazygames.gameplayStop(); BF.crazygames.happytime(); }
     renderSlots(isNew ? endingId : null);
     el.hintBtn.classList.remove('pulse');
     A.play('win');
@@ -333,7 +337,7 @@
     const e = level.endings.find((x) => x.id === endingId);
     const all = found.length === level.endings.length;
     const isFinalLevel = !BF.levels[level.id + 1];
-    const isPg = Boolean(BF.config && BF.config.isPlaygama);
+    const isPortal = Boolean(BF.config && BF.config.isWebPortal);
     const kicker = all ? `ALL ${level.endings.length} ENDINGS FOUND!` : `LEVEL ${level.id} · ENDING ${found.length}/${level.endings.length}`;
     const slots = level.endings.map((x) => found.includes(x.id)
       ? `<div class="bigslot found" title="${x.name}">${ART.stickers[x.icon]('c' + x.id)}</div>`
@@ -351,13 +355,14 @@
           <button class="btn btn-yellow" id="c-more">${all ? 'Replay' : 'Find more'}</button>
           <button class="btn btn-pink" id="c-next">${isFinalLevel ? 'Finale ▸' : 'Next ▸'}</button>
         </div>
-        ${isPg ? '' : '<button class="btn btn-share" id="c-share">Share this ending</button>'}
+        ${isPortal ? '' : '<button class="btn btn-share" id="c-share">Share this ending</button>'}
       </div>`;
     el.overlay.classList.remove('hidden');
     U.$('#c-more').onclick = () => { A.play('tap'); G.restart(true); };
     U.$('#c-next').onclick = () => {
       A.play('tap');
       if (BF.playgama) BF.playgama.maybeShowInterstitial(level.id);
+      if (BF.crazygames) BF.crazygames.maybeShowMidgame(level.id);
       const next = BF.levels[level.id + 1];
       if (next) G.startLevel(next); else showChapter1Finale();
     };
@@ -368,7 +373,7 @@
   function showChapter1Finale() {
     const p = G.getProgress();
     const missing = Math.max(0, p.maxTotal - p.foundTotal);
-    const isPg = Boolean(BF.config && BF.config.isPlaygama);
+    const isPortal = Boolean(BF.config && BF.config.isWebPortal);
     const crownNoodle = `
       <svg viewBox="-100 -122 200 218" xmlns="http://www.w3.org/2000/svg" aria-label="Noodle wearing the golden crown">
         <ellipse cx="0" cy="84" rx="54" ry="9" fill="#1B1B2F" opacity=".14"/>
@@ -390,7 +395,7 @@
           <span>${p.foundTotal}/${p.maxTotal} Endings</span>
           <span class="fs-rank">${p.rank}</span>
         </div>
-        ${isPg ? `
+        ${isPortal ? `
         <div class="finale-cta-box">
           <p>Our tiny indie team is already sketching <b>Chapter 2</b>! Can you uncover all <b>${p.maxTotal} secret endings</b> while you wait?</p>
         </div>
@@ -452,28 +457,25 @@
     U.$('#rh-watch').onclick = () => {
       A.play('tap');
       close();
-      if (BF.playgama) {
-        BF.playgama.showRewardedForHints(
-          () => {
-            hints += 3;
-            U.store.set('bf.hints', hints);
-            el.hintCount.textContent = hints;
-            A.play('win');
-            G.say('+3 💡 Hint Bulbs added!', 2600);
-          },
-          (reason) => {
-            if (reason === 'unavailable' || reason === 'failed') {
-              // Graceful fallback if no ad fill so players never soft-lock.
-              hints += 1;
-              U.store.set('bf.hints', hints);
-              el.hintCount.textContent = hints;
-              G.say('Ad unavailable right now — here’s +1 💡 on the house!', 2800);
-            } else {
-              G.say('Watch the full video to earn +3 💡!', 2400);
-            }
-          }
-        );
-      }
+      const onReward = () => {
+        hints += 3;
+        U.store.set('bf.hints', hints);
+        el.hintCount.textContent = hints;
+        A.play('win');
+        G.say('+3 💡 Hint Bulbs added!', 2600);
+      };
+      const onEnd = (reason) => {
+        if (reason === 'unavailable' || reason === 'failed') {
+          hints += 1;
+          U.store.set('bf.hints', hints);
+          el.hintCount.textContent = hints;
+          G.say('Ad unavailable right now — here’s +1 💡 on the house!', 2800);
+        } else {
+          G.say('Watch the full video to earn +3 💡!', 2400);
+        }
+      };
+      if (BF.playgama && BF.playgama.isEnabled()) BF.playgama.showRewardedForHints(onReward, onEnd);
+      else if (BF.crazygames && BF.crazygames.isEnabled()) BF.crazygames.showRewardedForHints(onReward, onEnd);
     };
   }
 
@@ -496,7 +498,7 @@
     const shouldCharge = !allFound && hintStage < stages.length;
     if (shouldCharge) {
       if (hints <= 0) {
-        if (BF.config && BF.config.isPlaygama) {
+        if (BF.config && BF.config.hasRewardedAds) {
           A.play('tap');
           openRewardedHintDialog();
           return;

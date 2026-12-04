@@ -19,8 +19,8 @@
     if (!ov) return;
     let armedReset = false;
     const render = () => {
-      const cfg = BF.config || { version: '1.0.0', privacyUrl: '', isPlaygama: false };
-      const isPg = Boolean(cfg.isPlaygama);
+      const cfg = BF.config || { version: '1.0.0', privacyUrl: '', isWebPortal: false };
+      const isPg = Boolean(cfg.isWebPortal);
       ov.innerHTML = `
         <div class="card" role="dialog" aria-label="Settings">
           <span class="card-kicker">SETTINGS</span>
@@ -207,6 +207,9 @@
     if (BF.playgama && BF.playgama.isEnabled()) {
       await BF.playgama.boot();
       if (A.syncFromStore) A.syncFromStore();
+    } else if (BF.crazygames && BF.crazygames.isEnabled()) {
+      await BF.crazygames.boot();
+      if (A.syncFromStore) A.syncFromStore();
     }
     if (!prod && U.params.get('reset') === '1') U.store.clear('bf.');
     G.init();
@@ -220,6 +223,8 @@
     window.BF_READY = true;
     if (BF.playgama && BF.playgama.isEnabled()) {
       requestAnimationFrame(() => BF.playgama.gameReady());
+    } else if (BF.crazygames && BF.crazygames.isEnabled()) {
+      requestAnimationFrame(() => BF.crazygames.ready());
     }
   }
 
